@@ -10,6 +10,7 @@ A crash-resumable overnight developer chore: an AI triage agent proposes labels 
 4. A deterministic validator rejects unknown issue numbers and labels, removes duplicates, and enforces a maximum of three labels and one priority.
 5. Writes a timestamped JSON report and append-only JSONL activity log.
 6. Saves Omega workflow checkpoints after supersteps and resumes from the latest checkpoint after a process restart.
+7. Uses Omega's encrypted file memory to retain only aggregate label counts per repository; raw issue bodies are not stored in memory.
 
 ## Requirements
 
