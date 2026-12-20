@@ -63,13 +63,24 @@ Generated runtime files are intentionally git-ignored. After the real six-hour r
 
 ## GitHub Actions and SonarQube Cloud
 
-The Quality workflow runs unit tests and lint on pushes and pull requests to `main`. To enable the SonarQube Cloud scan, configure these repository settings:
+The Quality workflow runs a syntax check, lint and the unit tests with a coverage report (`npm run test:coverage`) on pushes and pull requests to `main`. The coverage report (`coverage/lcov.info`) is handed to SonarQube Cloud. To enable the scan, configure these repository settings:
 
 - Actions variable `SONAR_PROJECT_KEY`
 - Actions variable `SONAR_ORGANIZATION`
 - Actions secret `SONAR_TOKEN`
 
-Without the two variables, the Sonar step is skipped; a green Actions test/lint job alone is **not** proof of a passing SonarQube quality gate. Create the project in SonarQube Cloud and configure its quality gate before submission.
+Without the two variables, the Sonar step is skipped; a green Actions test/lint job alone is **not** proof of a passing SonarQube quality gate. When the variables are set, the scan runs with `sonar.qualitygate.wait=true`, so the workflow fails if the quality gate fails.
+
+`src/index.mjs` is excluded from coverage (see `sonar-project.properties`): it is the CLI entry point that wires Omega agents to live GitHub and OpenAI calls. The logic it uses lives in `config`, `github`, `report`, `session` and `triage-utils`, which are unit-tested.
+
+## Project layout
+
+- `src/index.mjs` — entry point: Omega agents, workflow, tools, checkpoint saving.
+- `src/config.mjs` — environment loading and validation.
+- `src/github.mjs` — read-only GitHub client (injectable `fetch`).
+- `src/triage-utils.mjs` — JSON parsing and the label/priority validator.
+- `src/report.mjs` — report document, aggregate memory summary, file names.
+- `src/session.mjs` — CLI flags and the continuous / six-hour polling loop.
 
 ## Agent roles
 

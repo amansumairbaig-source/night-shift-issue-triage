@@ -8,14 +8,15 @@
     "start": "node src/index.mjs",
     "resume": "node src/index.mjs --resume",
     "test": "node --test",
+    "test:coverage": "node -e \"require('node:fs').mkdirSync('coverage',{recursive:true})\" && node --test --experimental-test-coverage --test-coverage-include=\"src/**/*.mjs\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
     "lint": "eslint .",
     "nightly": "node src/index.mjs --continuous",
     "six-hours": "node src/index.mjs --continuous --duration-hours=6"
   },
   "dependencies": {
-    "@future-agi/omega-core": "latest",
-    "@future-agi/omega-sdk": "latest",
-    "@future-agi/omega-memory": "latest",
+    "@future-agi/omega-core": "^1.8.0",
+    "@future-agi/omega-sdk": "^1.8.0",
+    "@future-agi/omega-memory": "^1.8.0",
     "dotenv": "^16.4.7"
   },
   "devDependencies": {

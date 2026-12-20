@@ -11,18 +11,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # full history lets Sonar attribute new code correctly
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - name: Install dependencies
-        run: npm install
+        run: npm ci
       - name: Syntax check
-        run: node --check src/index.mjs && node --check src/triage-utils.mjs
-      - name: Unit tests
-        run: npm test
+        run: for file in src/*.mjs; do node --check "$file"; done
       - name: Lint
         run: npm run lint
+      - name: Unit tests with coverage
+        run: npm run test:coverage
       - name: SonarQube Cloud scan
         if: ${{ vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORGANIZATION != '' }}
         uses: SonarSource/sonarqube-scan-action@v5
@@ -30,5 +31,7 @@ jobs:
           args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

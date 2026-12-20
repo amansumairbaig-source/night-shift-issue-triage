@@ -7,6 +7,12 @@ test("parses fenced JSON from an agent", () => {
   assert.deepEqual(parseAgentJson(`${fence}json\n{"items":[]}\n${fence}`), { items: [] });
 });
 
+test("accepts an already-parsed object from the workflow", () => {
+  const parsed = { items: [{ number: 1, labels: ["bug"] }] };
+  assert.equal(parseAgentJson(parsed), parsed);
+  assert.throws(() => parseAgentJson(42), TypeError);
+});
+
 test("rejects malformed agent output", () => {
   assert.throws(() => parseAgentJson("not json"));
   assert.throws(() => parseAgentJson('{"wrong":[]}'));

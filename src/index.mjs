@@ -1,5 +1,9 @@
 import "dotenv/config";
 import { parseAgentJson, validateTriage } from "./triage-utils.mjs";
+import { loadConfig } from "./config.mjs";
+import { createGithubClient, fetchOpenIssues } from "./github.mjs";
+import { buildMemorySummary, buildReportDocument, dailyLogName, reportFileName } from "./report.mjs";
+import { parseArgs, runContinuous } from "./session.mjs";
 import { FileMemoryStore } from "@future-agi/omega-memory";
 import { mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -22,17 +26,21 @@ const OMEGA_HOME = join(process.cwd(), ".omega");
 mkdirSync(OMEGA_HOME, { recursive: true });
 const memoryStore = new FileMemoryStore(join(OMEGA_HOME, "triage-memory.json"), { lexical: true });
 const CHECKPOINT = join(RUNS, "checkpoint.json");
-const LOG = join(RUNS, `night-shift-${new Date().toISOString().slice(0, 10)}.jsonl`);
+
+const { owner, repo, token, modelId, maxIssues, pollIntervalMinutes } = loadConfig();
+const github = createGithubClient({ token });
 
 function log(event, details = {}) {
   mkdirSync(RUNS, { recursive: true });
-  appendFileSync(LOG, JSON.stringify({ at: new Date().toISOString(), event, ...details }) + "\n");
+  // The file name is computed per event so a run that crosses midnight rolls to the next day's log.
+  appendFileSync(join(RUNS, dailyLogName()), JSON.stringify({ at: new Date().toISOString(), event, ...details }) + "\n");
   console.log(`[${new Date().toISOString()}] ${event}`);
 }
 
 function checkpointSaver() {
   return (event) => {
     if (event.kind !== "workflow.checkpointed") return;
+    mkdirSync(RUNS, { recursive: true });
     const tmp = `${CHECKPOINT}.tmp`;
     writeFileSync(tmp, JSON.stringify({
       workflowRunId: event.workflowRunId,
@@ -48,50 +56,14 @@ function checkpointSaver() {
   };
 }
 
-function required(name) {
-  const value = process.env[name];
-  if (!value) throw new Error(`Missing ${name}. Copy .env.example to .env and configure it.`);
-  return value;
-}
-
-const owner = required("GITHUB_OWNER");
-const repo = required("GITHUB_REPO");
-const token = required("GITHUB_TOKEN");
-const modelId = process.env.OMEGA_LIVE_MODEL || "openai:gpt-4o-mini";
-const maxIssues = Number(process.env.MAX_ISSUES_PER_RUN || 50);
-
-async function github(path, options = {}) {
-  const response = await fetch(`https://api.github.com${path}`, {
-    ...options,
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(options.headers || {})
-    }
-  });
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`GitHub API ${response.status}: ${body.slice(0, 500)}`);
-  }
-  return response.status === 204 ? null : response.json();
-}
-
 const listIssues = tool({
   name: "list_open_issues",
   description: "Fetch open GitHub issues, excluding pull requests, with title and body.",
   inputSchema: { owner: "string", repo: "string", limit: "number" },
   execute: async ({ owner, repo, limit }) => {
-    const issues = await github(`/repos/${owner}/${repo}/issues?state=open&per_page=${Math.min(limit, 100)}&sort=created&direction=asc`);
-    const clean = issues.filter((item) => !item.pull_request).map((item) => ({
-      number: item.number,
-      title: item.title,
-      body: (item.body || "").slice(0, 5000),
-      existingLabels: item.labels.map((label) => label.name),
-      url: item.html_url
-    }));
-    log("issues_fetched", { count: clean.length });
-    return { issues: clean };
+    const issues = await fetchOpenIssues(github, { owner, repo, limit });
+    log("issues_fetched", { count: issues.length });
+    return { issues };
   }
 });
 
@@ -102,14 +74,8 @@ const writeReport = tool({
   execute: async ({ report, issues }) => {
     const issueNumbers = Array.isArray(issues) ? issues.map((issue) => issue.number) : [];
     const reviewed = validateTriage(report, issueNumbers);
-    const document = {
-      generatedAt: new Date().toISOString(),
-      repository: `${owner}/${repo}`,
-      mode: "suggestions_only",
-      issueCount: reviewed.items.length,
-      items: reviewed.items
-    };
-    const output = join(RUNS, `triage-report-${new Date().toISOString().replaceAll(":", "-")}.json`);
+    const document = buildReportDocument({ repository: `${owner}/${repo}`, items: reviewed.items });
+    const output = join(RUNS, reportFileName());
     writeFileSync(output, JSON.stringify(document, null, 2));
     log("report_written", { output, issueCount: document.issueCount });
     return { output, issueCount: document.issueCount };
@@ -138,16 +104,11 @@ const rememberMemory = tool({
   inputSchema: { owner: "string", repo: "string", report: "string" },
   execute: async ({ owner, repo, report }) => {
     const parsed = parseAgentJson(report);
-    const counts = {};
-    for (const item of parsed.items) {
-      for (const label of item.labels || []) counts[label] = (counts[label] || 0) + 1;
-    }
     const workspaceId = `${owner}/${repo}`;
-    const summary = `Reviewed triage summary for ${workspaceId}: ${parsed.items.length} issues. Label counts: ${JSON.stringify(counts)}.`;
     const saved = await memoryStore.put({
       scope: "workspace",
       workspaceId,
-      content: summary,
+      content: buildMemorySummary(workspaceId, parsed.items),
       tags: ["github-triage", "aggregate-summary"],
       importance: 0.35
     });
@@ -155,6 +116,7 @@ const rememberMemory = tool({
     return { saved: true, memoryId: saved.id };
   }
 });
+
 const triageAgent = {
   id: "issue-triage-agent",
   name: "Issue Triage Agent",
@@ -266,31 +228,15 @@ async function runOnce(resume = false) {
   return result;
 }
 
-const args = process.argv.slice(2);
-if (args.includes("--continuous")) {
-  const interval = Math.max(5, Number(process.env.POLL_INTERVAL_MINUTES || 60)) * 60_000;
-  const durationArg = args.find((arg) => arg.startsWith("--duration-hours="));
-  const durationHours = durationArg ? Number(durationArg.split("=")[1]) : 0;
-  if (durationArg && (!Number.isFinite(durationHours) || durationHours <= 0)) {
-    throw new Error("--duration-hours must be a positive number");
-  }
-  const startedAt = Date.now();
-  const deadline = durationHours ? startedAt + durationHours * 60 * 60_000 : Infinity;
-  log("continuous_session_started", { durationHours: durationHours || "unbounded", intervalMinutes: interval / 60_000 });
-  while (Date.now() < deadline) {
-    try {
-      await runOnce(existsSync(CHECKPOINT));
-    } catch (error) {
-      log("run_error", { message: error.message });
-    }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(interval, remaining)));
-  }
-  log("continuous_session_finished", {
-    durationMs: Date.now() - startedAt,
-    requestedDurationHours: durationHours || null
+const args = parseArgs(process.argv.slice(2));
+if (args.continuous) {
+  await runContinuous({
+    runOnce,
+    hasCheckpoint: () => existsSync(CHECKPOINT),
+    pollIntervalMinutes,
+    durationHours: args.durationHours,
+    log
   });
 } else {
-  await runOnce(args.includes("--resume"));
+  await runOnce(args.resume);
 }
