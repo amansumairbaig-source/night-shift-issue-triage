@@ -214,14 +214,28 @@ async function runOnce(resume = false) {
 const args = process.argv.slice(2);
 if (args.includes("--continuous")) {
   const interval = Math.max(5, Number(process.env.POLL_INTERVAL_MINUTES || 60)) * 60_000;
-  while (true) {
+  const durationArg = args.find((arg) => arg.startsWith("--duration-hours="));
+  const durationHours = durationArg ? Number(durationArg.split("=")[1]) : 0;
+  if (durationArg && (!Number.isFinite(durationHours) || durationHours <= 0)) {
+    throw new Error("--duration-hours must be a positive number");
+  }
+  const startedAt = Date.now();
+  const deadline = durationHours ? startedAt + durationHours * 60 * 60_000 : Infinity;
+  log("continuous_session_started", { durationHours: durationHours || "unbounded", intervalMinutes: interval / 60_000 });
+  while (Date.now() < deadline) {
     try {
       await runOnce(existsSync(CHECKPOINT));
     } catch (error) {
       log("run_error", { message: error.message });
     }
-    await new Promise((resolve) => setTimeout(resolve, interval));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(interval, remaining)));
   }
+  log("continuous_session_finished", {
+    durationMs: Date.now() - startedAt,
+    requestedDurationHours: durationHours || null
+  });
 } else {
   await runOnce(args.includes("--resume"));
 }
