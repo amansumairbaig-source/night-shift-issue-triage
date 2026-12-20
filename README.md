@@ -42,9 +42,10 @@ npm run lint
 npm start                 # one triage pass
 npm start -- --resume     # resume the saved checkpoint, if present
 npm run nightly           # continuous polling (default: every 60 minutes)
+npm run six-hours          # bounded six-hour run for hackathon evidence
 ```
 
-Set `POLL_INTERVAL_MINUTES` and `MAX_ISSUES_PER_RUN` in `.env` to tune polling and batch size. For a six-hour evidence run, start `npm run nightly` on a machine that will remain powered and connected for at least six hours. Keep the terminal/session alive; capture the actual start/end times and generated logs. The process performs a pass immediately and then polls on the configured interval.
+Set `POLL_INTERVAL_MINUTES` and `MAX_ISSUES_PER_RUN` in `.env` to tune polling and batch size. For the required bounded six-hour evidence run, use `npm run six-hours` on a machine that will remain powered and connected for at least six hours. Keep the terminal/session alive; capture the actual start/end times and generated logs. The process performs a pass immediately and then polls on the configured interval. The six-hour command exits after its requested duration and records `continuous_session_started` / `continuous_session_finished` in the JSONL log.
 
 ## Crash / restart demonstration
 
@@ -82,5 +83,5 @@ The GitHub token only needs read access to Issues. The application does not add 
 ## Omega references
 
 - Cookbook 39 — crash-safe workflow and checkpoint resume: https://docs.futureagi.com/docs/omega/cookbook/39-crash-safe-workflow/
-- Cookbook 41 — nightly scheduled agent patterns: https://github.com/future-agi/omega
+- Cookbook 41 — nightly scheduled agent patterns: https://docs.futureagi.com/docs/omega/cookbook/41-nightly-scheduled-agent
 - Omega core reference: https://docs.futureagi.com/docs/omega/reference/core/
