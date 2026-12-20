@@ -9,7 +9,8 @@
     "resume": "node src/index.mjs --resume",
     "test": "node --test",
     "lint": "eslint .",
-    "nightly": "node src/index.mjs --continuous"
+    "nightly": "node src/index.mjs --continuous",
+    "six-hours": "node src/index.mjs --continuous --duration-hours=6"
   },
   "dependencies": {
     "@future-agi/omega-core": "latest",
