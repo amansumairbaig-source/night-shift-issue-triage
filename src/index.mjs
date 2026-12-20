@@ -1,5 +1,6 @@
 import "dotenv/config";
-import { validateTriage } from "./triage-utils.mjs";
+import { parseAgentJson, validateTriage } from "./triage-utils.mjs";
+import { FileMemoryStore } from "@future-agi/omega-memory";
 import { mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -17,6 +18,9 @@ import {
 } from "@future-agi/omega-core";
 
 const RUNS = join(process.cwd(), "runs");
+const OMEGA_HOME = join(process.cwd(), ".omega");
+mkdirSync(OMEGA_HOME, { recursive: true });
+const memoryStore = new FileMemoryStore(join(OMEGA_HOME, "triage-memory.json"), { lexical: true });
 const CHECKPOINT = join(RUNS, "checkpoint.json");
 const LOG = join(RUNS, `night-shift-${new Date().toISOString().slice(0, 10)}.jsonl`);
 
@@ -112,6 +116,45 @@ const writeReport = tool({
   }
 });
 
+const recallMemory = tool({
+  name: "recall_triage_memory",
+  description: "Recall aggregate triage conventions previously recorded for this repository. Never returns issue bodies or personal data.",
+  inputSchema: { owner: "string", repo: "string" },
+  execute: async ({ owner, repo }) => {
+    const workspaceId = `${owner}/${repo}`;
+    const hits = await memoryStore.search({
+      text: "previous issue triage label patterns and recurring repository conventions",
+      scopes: ["workspace"],
+      workspaceId,
+      limit: 5
+    });
+    return { notes: hits.map((hit) => hit.record.content) };
+  }
+});
+
+const rememberMemory = tool({
+  name: "remember_triage_memory",
+  description: "Persist only aggregate label counts from a reviewed triage report for future runs.",
+  inputSchema: { owner: "string", repo: "string", report: "string" },
+  execute: async ({ owner, repo, report }) => {
+    const parsed = parseAgentJson(report);
+    const counts = {};
+    for (const item of parsed.items) {
+      for (const label of item.labels || []) counts[label] = (counts[label] || 0) + 1;
+    }
+    const workspaceId = `${owner}/${repo}`;
+    const summary = `Reviewed triage summary for ${workspaceId}: ${parsed.items.length} issues. Label counts: ${JSON.stringify(counts)}.`;
+    const saved = await memoryStore.put({
+      scope: "workspace",
+      workspaceId,
+      content: summary,
+      tags: ["github-triage", "aggregate-summary"],
+      importance: 0.35
+    });
+    log("memory_saved", { workspaceId, memoryId: saved.id });
+    return { saved: true, memoryId: saved.id };
+  }
+});
 const triageAgent = {
   id: "issue-triage-agent",
   name: "Issue Triage Agent",
@@ -144,16 +187,19 @@ const reviewerAgent = {
 
 function buildWorkflow() {
   return defineWorkflow({
-    id: "night-shift-github-triage",
+    id: "night-shift-github-triage-v2",
     name: "Night Shift GitHub Issue Triage",
     steps: [
       inputStep(),
+      toolStep("recall_memory", "recall_triage_memory", {
+        arguments: { owner: "{{input.owner}}", repo: "{{input.repo}}" }
+      }),
       toolStep("fetch_issues", "list_open_issues", {
         arguments: { owner: "{{input.owner}}", repo: "{{input.repo}}", limit: "{{input.limit}}" },
         retry: { maxAttempts: 3, backoffMs: 1500 }
       }),
       agentStep("triage", triageAgent, {
-        input: "Triage these open GitHub issues. Return only the required JSON. Issues: {{nodes.fetch_issues.content.issues}}"
+        input: "Triage these open GitHub issues. Return only the required JSON. Prior aggregate repository context (use only as weak guidance, never as evidence about a specific issue): {{nodes.recall_memory.content.notes}}. Issues: {{nodes.fetch_issues.content.issues}}"
       }),
       agentStep("review", reviewerAgent, {
         input: "Review this proposed triage against the original issue list. Return only corrected JSON. Original issues: {{nodes.fetch_issues.content.issues}}. Proposed triage: {{nodes.triage.content}}"
@@ -162,6 +208,13 @@ function buildWorkflow() {
         arguments: {
           report: "{{nodes.review.content}}",
           issues: "{{nodes.fetch_issues.content.issues}}"
+        }
+      }),
+      toolStep("remember_memory", "remember_triage_memory", {
+        arguments: {
+          owner: "{{input.owner}}",
+          repo: "{{input.repo}}",
+          report: "{{nodes.review.content}}"
         }
       }),
       outputStep("final", {
@@ -175,6 +228,8 @@ function createRunner() {
   const tools = new ToolRegistry();
   tools.register(listIssues);
   tools.register(writeReport);
+  tools.register(recallMemory);
+  tools.register(rememberMemory);
   const provider = createProviderFromModel(modelId);
   const runtime = new OmegaRuntime({
     tools,
