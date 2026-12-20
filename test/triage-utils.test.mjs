@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { parseAgentJson, validateTriage } from "../src/triage-utils.mjs";
 
 test("parses fenced JSON from an agent", () => {
-  assert.deepEqual(parseAgentJson('\\x60\\x60\\x60json\n{"items":[]}\n\\x60\\x60\\x60'), { items: [] });
+  const fence = String.fromCharCode(96).repeat(3);
+  assert.deepEqual(parseAgentJson(`${fence}json\n{"items":[]}\n${fence}`), { items: [] });
 });
 
 test("rejects malformed agent output", () => {
