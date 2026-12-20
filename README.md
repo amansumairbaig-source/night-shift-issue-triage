@@ -1,45 +1,86 @@
 # Night Shift — Autonomous GitHub Issue Triage
 
-An overnight, crash-resilient issue triage workflow built with Future AGI Omega. It fetches open GitHub issues, asks two agents to classify and review recommendations, validates the structured output, and writes an auditable report. The workflow is suggestions-only: it never mutates issue labels or comments.
+A crash-resumable overnight developer chore: an AI triage agent proposes labels and priorities for open GitHub issues, a second agent reviews the suggestions, and a validator writes a structured report. The workflow is deliberately **suggestions-only**; it never changes GitHub issue state.
+
+## What it does
+
+1. Fetches open issues from one configured repository (pull requests are excluded).
+2. **Issue Triage Agent** suggests controlled labels, one priority, and a short evidence-based reason.
+3. **Review Agent** independently checks the suggestions.
+4. A deterministic validator rejects unknown issue numbers and labels, removes duplicates, and enforces a maximum of three labels and one priority.
+5. Writes a timestamped JSON report and append-only JSONL activity log.
+6. Saves Omega workflow checkpoints after supersteps and resumes from the latest checkpoint after a process restart.
 
 ## Requirements
-- Node.js 22.18+
-- A GitHub personal access token with read access to the target repository's issues
-- An LLM provider key supported by Omega
 
-## Setup
+- Node.js **22.18 or newer** (Node 22 LTS is suitable).
+- GitHub token with read-only access to Issues for the target repository.
+- An OpenAI API key (or another provider supported by Omega).
+
+## Configure
+
 ```bash
 cp .env.example .env
 npm install
 ```
-Set `GITHUB_TOKEN`, `GITHUB_REPOSITORY=owner/repo`, and the provider credentials in `.env`.
 
-## Run
-```bash
-npm test
-npm start -- --once
-npm start -- --continuous
-npm start -- --resume
-```
-Continuous mode polls on a configurable interval. Checkpoints and append-only JSONL events are stored under `runs/`. Keep `.env` and generated runtime state private.
+Edit `.env`:
 
-## Recovery and evidence
-The runner persists workflow checkpoints as checkpoint events arrive. Restart with `--resume` to continue from the most recently saved checkpoint. A step interrupted before checkpoint persistence may execute again; the reporting step uses deterministic run identifiers to avoid duplicate report filenames. Capture a genuine six-hour run and a controlled process interruption/restart for the hackathon evidence. Never replace real logs with the template in `runs/RUN-EVIDENCE-TEMPLATE.md`.
+- `GITHUB_TOKEN`: fine-grained token with **Issues: Read-only** on the target repository.
+- `GITHUB_OWNER`: repository owner, for example `octocat`.
+- `GITHUB_REPO`: repository name, for example `hello-world`.
+- `OPENAI_API_KEY`: provider key.
+- `OMEGA_LIVE_MODEL`: defaults to `openai:gpt-4o-mini`.
 
-## Quality
+Do not commit `.env`, API keys, or generated run data.
+
+## Commands
+
 ```bash
 npm test
 npm run lint
+npm start                 # one triage pass
+npm start -- --resume     # resume the saved checkpoint, if present
+npm run nightly           # continuous polling (default: every 60 minutes)
 ```
-GitHub Actions runs tests and lint on pushes and pull requests. SonarQube Cloud configuration is in `sonar-project.properties`; configure `SONAR_TOKEN` as a repository secret to enable scanning.
+
+Set `POLL_INTERVAL_MINUTES` and `MAX_ISSUES_PER_RUN` in `.env` to tune polling and batch size. For a six-hour evidence run, start `npm run nightly` on a machine that will remain powered and connected for at least six hours. Keep the terminal/session alive; capture the actual start/end times and generated logs. The process performs a pass immediately and then polls on the configured interval.
+
+## Crash / restart demonstration
+
+1. Start `npm run nightly` and wait until `runs/checkpoint.json` is created.
+2. Stop the process abruptly (for example, terminate the terminal process).
+3. Start `npm start -- --resume`.
+4. Verify the `resume_started`, `checkpoint_saved`, and `run_finished` events in the JSONL log.
+
+A workflow step interrupted before its completion checkpoint can be executed again on resume. The current GitHub fetch is read-only; report generation is local. Do not attach non-idempotent external side effects to this workflow without an idempotency key or durable tool journal.
+
+## Runtime evidence
+
+Generated runtime files are intentionally git-ignored. After the real six-hour run and restart test, copy only sanitized evidence into the submission repository. Use `runs/RUN-EVIDENCE-TEMPLATE.md` to record exact times, environment, Omega version, restart details, processed issue count, and log/report paths. Never fabricate, backdate, or commit credentials.
+
+## GitHub Actions and SonarQube Cloud
+
+The Quality workflow runs unit tests and lint on pushes and pull requests to `main`. To enable the SonarQube Cloud scan, configure these repository settings:
+
+- Actions variable `SONAR_PROJECT_KEY`
+- Actions variable `SONAR_ORGANIZATION`
+- Actions secret `SONAR_TOKEN`
+
+Without the two variables, the Sonar step is skipped; a green Actions test/lint job alone is **not** proof of a passing SonarQube quality gate. Create the project in SonarQube Cloud and configure its quality gate before submission.
 
 ## Agent roles
-- **Issue Triage Agent:** proposes category, priority, and concise rationale.
-- **Review Agent:** checks the recommendations for consistency and policy compliance.
-- **Validator:** rejects malformed output, unknown issue IDs, duplicate issues, and unsupported labels.
+
+- **Issue Triage Agent:** classifies issues and proposes priority/labels.
+- **Review Agent:** independently checks the proposals against the original issue content.
+- **Validator:** deterministic allow-list and issue-ID checks before a report is written.
 
 ## Safety
-This project is read-only with respect to GitHub issue state. It does not add labels, close issues, assign users, or post comments. Review suggestions before applying them manually.
+
+The GitHub token only needs read access to Issues. The application does not add labels, close issues, assign users, or post comments. Review suggestions and apply any changes manually.
 
 ## Omega references
-See Future AGI Omega cookbook recipes 39 (checkpoint/resume workflows) and 41 (nightly agent patterns): https://github.com/future-agi/omega
+
+- Cookbook 39 — crash-safe workflow and checkpoint resume: https://docs.futureagi.com/docs/omega/cookbook/39-crash-safe-workflow/
+- Cookbook 41 — nightly scheduled agent patterns: https://github.com/future-agi/omega
+- Omega core reference: https://docs.futureagi.com/docs/omega/reference/core/
